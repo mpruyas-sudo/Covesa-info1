@@ -1,3 +1,4 @@
+from pathlib import Path
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -11,13 +12,32 @@ st.set_page_config(
 st.title("🏛️ CO.VE.SA. — Informe de Recaudación")
 st.caption("Libro IVA / Ventas · Consulta y análisis interactivo")
 
-RUTA_DEFECTO = "Reporte Recaudacion -  de 2026-11-01 al 2026-12-30.xlsx"
+ARCHIVOS_DEFECTO = {
+    "Reporte Anual 2026 (01/01 - 30/11)": "ReporteRecaudacion-2026.xlsx",
+    "Reporte Bimestral (01/11 - 30/12)": (
+        "Reporte Recaudacion -  de 2026-11-01 al 2026-12-30.xlsx"
+    ),
+}
 
 
-@st.cache_data
-def cargar_datos(archivo):
-  df = pd.read_excel(archivo, sheet_name="LIBROIVAVENTA", skiprows=11)
-  df.columns = df.columns.str.strip()
+def _encontrar_fila_encabezado(archivo, hoja="LIBROIVAVENTA") -> int:
+  raw = pd.read_excel(archivo, sheet_name=hoja, header=None, nrows=30)
+  for idx, row in raw.iterrows():
+    if (
+        row.astype(str)
+        .str.contains("fec_pago", case=False, na=False)
+        .any()
+    ):
+      return int(idx)
+  return 11
+
+
+@st.cache_data(show_spinner="Cargando reporte...")
+def cargar_datos(archivo, nombre_origen: str) -> pd.DataFrame:
+  hoja = "LIBROIVAVENTA"
+  fila_header = _encontrar_fila_encabezado(archivo, hoja)
+  df = pd.read_excel(archivo, sheet_name=hoja, skiprows=fila_header)
+  df.columns = df.columns.astype(str).str.strip()
 
   df["fec_pago"] = pd.to_datetime(df["fec_pago"], errors="coerce")
   df["d_imp_total"] = pd.to_numeric(df["d_imp_total"], errors="coerce")
@@ -27,30 +47,80 @@ def cargar_datos(archivo):
     if col in df.columns:
       df[col] = df[col].fillna("").astype(str).str.strip()
 
-  # Normalizamos usuario (ej. 102 -> 00102 si aplica, manteniendo texto limpio)
-  df["usuario"] = df["usuario"].str.replace(r"\.0$", "", regex=True)
+  if "usuario" in df.columns:
+    df["usuario"] = df["usuario"].str.replace(r"\.0$", "", regex=True)
 
+  df["archivo_origen"] = nombre_origen
   return df
 
 
-# --- Barra lateral: Archivo ---
+# --- Barra lateral: Origen de datos ---
 st.sidebar.header("📁 Origen de datos")
-archivo_subido = st.sidebar.file_uploader(
-    "Subir reporte Excel (.xlsx)", type=["xlsx", "xls"]
+
+archivos_subidos = st.sidebar.file_uploader(
+    "Subir uno o más reportes Excel (.xlsx)",
+    type=["xlsx", "xls"],
+    accept_multiple_files=True,
 )
 
-if archivo_subido is not None:
-  df = cargar_datos(archivo_subido)
+disponibles_locales = {
+    etiqueta: ruta
+    for etiqueta, ruta in ARCHIVOS_DEFECTO.items()
+    if Path(ruta).exists()
+}
+
+frames = []
+
+if archivos_subidos:
+  for up in archivos_subidos:
+    frames.append(cargar_datos(up, up.name))
+  st.sidebar.success(f"Cargados {len(archivos_subidos)} archivo(s) subido(s).")
 else:
-  try:
-    df = cargar_datos(RUTA_DEFECTO)
-    st.sidebar.info(f"Archivo por defecto:\n`{RUTA_DEFECTO}`")
-  except FileNotFoundError:
-    st.warning("Subí un archivo Excel desde la barra lateral para comenzar.")
+  if not disponibles_locales:
+    st.warning(
+        "No se encontraron archivos locales por defecto. Subí uno o más"
+        " archivos Excel en la barra lateral para comenzar."
+    )
     st.stop()
+
+  seleccion_local = st.sidebar.multiselect(
+      "Archivos disponibles en el proyecto",
+      options=list(disponibles_locales.keys()),
+      default=list(disponibles_locales.keys()),
+  )
+
+  if not seleccion_local:
+    st.warning(
+        "Seleccioná al menos un archivo local o subí un Excel para comenzar."
+    )
+    st.stop()
+
+  for etiqueta in seleccion_local:
+    ruta = disponibles_locales[etiqueta]
+    frames.append(cargar_datos(ruta, Path(ruta).name))
+
+# Opción adicional: sumar los archivos locales aunque ya hayas subido uno
+if archivos_subidos and disponibles_locales:
+  incluir_locales = st.sidebar.checkbox(
+      "Incluir también archivos locales del proyecto", value=False
+  )
+  if incluir_locales:
+    for etiqueta, ruta in disponibles_locales.items():
+      frames.append(cargar_datos(ruta, Path(ruta).name))
+
+df = pd.concat(frames, ignore_index=True)
 
 # --- Barra lateral: Filtros y búsqueda ---
 st.sidebar.header("🔎 Filtros y búsqueda")
+
+if df["archivo_origen"].nunique() > 1:
+  origenes_sel = st.sidebar.multiselect(
+      "archivo_origen",
+      options=sorted(df["archivo_origen"].unique()),
+      default=sorted(df["archivo_origen"].unique()),
+  )
+  if origenes_sel:
+    df = df[df["archivo_origen"].isin(origenes_sel)]
 
 # 1. fec_pago
 fecha_min = df["fec_pago"].min().date()
@@ -79,7 +149,7 @@ periodo_sel = st.sidebar.multiselect(
     placeholder="Todos los períodos",
 )
 
-# 4. usuario (selector + búsqueda rápida)
+# 4. usuario
 usuarios_disponibles = sorted(df["usuario"].unique())
 usuario_sel = st.sidebar.multiselect(
     "usuario (código)",
@@ -89,7 +159,7 @@ usuario_sel = st.sidebar.multiselect(
 )
 usuario_texto = st.sidebar.text_input("Buscar usuario (contiene)")
 
-# 5. apellidos (búsqueda de texto)
+# 5. apellidos
 apellidos_texto = st.sidebar.text_input("Buscar apellidos")
 
 # --- Aplicar filtros ---

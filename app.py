@@ -2,194 +2,201 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-# Configuración de la página
 st.set_page_config(
-    page_title="Informe de Recaudación",
-    page_icon="📊",
+    page_title="CO.VE.SA. | Informe de Recaudación",
+    page_icon="🏛️",
     layout="wide",
 )
 
-st.title("📊 Informe de Recaudación - CO.VE.SA.")
-st.markdown("Dashboard interactivo generado a partir del Libro IVA / Ventas.")
+st.title("🏛️ CO.VE.SA. — Informe de Recaudación")
+st.caption("Libro IVA / Ventas · Consulta y análisis interactivo")
+
+RUTA_DEFECTO = "Reporte Recaudacion -  de 2026-11-01 al 2026-12-30.xlsx"
 
 
 @st.cache_data
 def cargar_datos(archivo):
-  # Leemos la hoja LIBROIVAVENTA saltando las primeras 11 filas de resumen
   df = pd.read_excel(archivo, sheet_name="LIBROIVAVENTA", skiprows=11)
-
-  # Limpiamos nombres de columnas por si tienen espacios extra
   df.columns = df.columns.str.strip()
 
-  # Convertimos fec_pago a fecha y d_imp_total a número
   df["fec_pago"] = pd.to_datetime(df["fec_pago"], errors="coerce")
   df["d_imp_total"] = pd.to_numeric(df["d_imp_total"], errors="coerce")
+  df = df.dropna(subset=["fec_pago", "d_imp_total"]).copy()
 
-  # Eliminamos filas vacías o sin fecha/importe
-  df = df.dropna(subset=["fec_pago", "d_imp_total"])
-
-  # Limpiamos espacios en texto
-  for col in ["tipo_pago", "periodo", "apellidos", "nro_factura"]:
+  for col in ["tipo_pago", "periodo", "usuario", "apellidos", "nro_factura"]:
     if col in df.columns:
-      df[col] = df[col].astype(str).str.strip()
+      df[col] = df[col].fillna("").astype(str).str.strip()
+
+  # Normalizamos usuario (ej. 102 -> 00102 si aplica, manteniendo texto limpio)
+  df["usuario"] = df["usuario"].str.replace(r"\.0$", "", regex=True)
 
   return df
 
 
-# --- Barra lateral: Carga de archivo ---
-st.sidebar.header("⚙️ Configuración")
+# --- Barra lateral: Archivo ---
+st.sidebar.header("📁 Origen de datos")
 archivo_subido = st.sidebar.file_uploader(
-    "Subí tu reporte Excel (.xlsx)", type=["xlsx", "xls"]
+    "Subir reporte Excel (.xlsx)", type=["xlsx", "xls"]
 )
-
-# Si no sube archivo, intenta leer el archivo local por defecto
-RUTA_DEFECTO = "ReporteRecaudacion-2026.xlsx"
 
 if archivo_subido is not None:
   df = cargar_datos(archivo_subido)
 else:
   try:
     df = cargar_datos(RUTA_DEFECTO)
-    st.sidebar.info(f"Usando archivo local:\n`{RUTA_DEFECTO}`")
+    st.sidebar.info(f"Archivo por defecto:\n`{RUTA_DEFECTO}`")
   except FileNotFoundError:
-    st.warning("Por favor, subí un archivo Excel en la barra lateral para comenzar.")
+    st.warning("Subí un archivo Excel desde la barra lateral para comenzar.")
     st.stop()
 
-# --- Barra lateral: Filtros ---
-st.sidebar.header("🔍 Filtros")
+# --- Barra lateral: Filtros y búsqueda ---
+st.sidebar.header("🔎 Filtros y búsqueda")
 
-# Filtro de rango de fechas
+# 1. fec_pago
 fecha_min = df["fec_pago"].min().date()
 fecha_max = df["fec_pago"].max().date()
 rango_fechas = st.sidebar.date_input(
-    "Rango de fechas",
+    "fec_pago (rango de fechas)",
     value=(fecha_min, fecha_max),
     min_value=fecha_min,
     max_value=fecha_max,
 )
 
-# Filtro de tipo de pago
-tipos_pago = sorted(df["tipo_pago"].unique())
-tipos_seleccionados = st.sidebar.multiselect(
-    "Medio de pago",
-    options=tipos_pago,
-    default=tipos_pago,
+# 2. tipo_pago
+tipos_disponibles = sorted(df["tipo_pago"].unique())
+tipo_pago_sel = st.sidebar.multiselect(
+    "tipo_pago",
+    options=tipos_disponibles,
+    default=tipos_disponibles,
 )
 
-# Filtro de búsqueda por apellido o factura
-busqueda = st.sidebar.text_input("Buscar por apellido o factura")
+# 3. periodo
+periodos_disponibles = sorted(df["periodo"].unique())
+periodo_sel = st.sidebar.multiselect(
+    "periodo",
+    options=periodos_disponibles,
+    default=[],
+    placeholder="Todos los períodos",
+)
 
-# Aplicar filtros
-df_filtrado = df.copy()
-if len(rango_fechas) == 2:
-  inicio, fin = rango_fechas
-  df_filtrado = df_filtrado[
-      (df_filtrado["fec_pago"].dt.date >= inicio)
-      & (df_filtrado["fec_pago"].dt.date <= fin)
+# 4. usuario (selector + búsqueda rápida)
+usuarios_disponibles = sorted(df["usuario"].unique())
+usuario_sel = st.sidebar.multiselect(
+    "usuario (código)",
+    options=usuarios_disponibles,
+    default=[],
+    placeholder="Todos los usuarios",
+)
+usuario_texto = st.sidebar.text_input("Buscar usuario (contiene)")
+
+# 5. apellidos (búsqueda de texto)
+apellidos_texto = st.sidebar.text_input("Buscar apellidos")
+
+# --- Aplicar filtros ---
+df_f = df.copy()
+
+if isinstance(rango_fechas, (list, tuple)) and len(rango_fechas) == 2:
+  f_desde, f_hasta = rango_fechas
+  df_f = df_f[
+      (df_f["fec_pago"].dt.date >= f_desde)
+      & (df_f["fec_pago"].dt.date <= f_hasta)
+  ]
+elif isinstance(rango_fechas, (list, tuple)) and len(rango_fechas) == 1:
+  df_f = df_f[df_f["fec_pago"].dt.date == rango_fechas[0]]
+
+if tipo_pago_sel:
+  df_f = df_f[df_f["tipo_pago"].isin(tipo_pago_sel)]
+
+if periodo_sel:
+  df_f = df_f[df_f["periodo"].isin(periodo_sel)]
+
+if usuario_sel:
+  df_f = df_f[df_f["usuario"].isin(usuario_sel)]
+
+if usuario_texto.strip():
+  df_f = df_f[
+      df_f["usuario"].str.contains(usuario_texto.strip(), case=False, na=False)
   ]
 
-if tipos_seleccionados:
-  df_filtrado = df_filtrado[df_filtrado["tipo_pago"].isin(tipos_seleccionados)]
+if apellidos_texto.strip():
+  df_f = df_f[
+      df_f["apellidos"].str.contains(
+          apellidos_texto.strip(), case=False, na=False
+      )
+  ]
 
-if busqueda:
-  mask = df_filtrado["apellidos"].str.contains(
-      busqueda, case=False, na=False
-  ) | df_filtrado["nro_factura"].str.contains(busqueda, case=False, na=False)
-  df_filtrado = df_filtrado[mask]
+# --- KPIs ---
+total = df_f["d_imp_total"].sum()
+ops = len(df_f)
+promedio = df_f["d_imp_total"].mean() if ops > 0 else 0.0
 
-# --- KPIs Principales ---
-total_recaudado = df_filtrado["d_imp_total"].sum()
-cantidad_op = len(df_filtrado)
-ticket_promedio = df_filtrado["d_imp_total"].mean() if cantidad_op > 0 else 0
-
-col1, col2, col3 = st.columns(3)
-col1.metric("💰 Total Recaudado", f"${total_recaudado:,.2f}")
-col2.metric("🧾 Cantidad de Operaciones", f"{cantidad_op:,}")
-col3.metric("📈 Ticket Promedio", f"${ticket_promedio:,.2f}")
+c1, c2, c3 = st.columns(3)
+c1.metric("Total recaudado", f"${total:,.2f}")
+c2.metric("Comprobantes", f"{ops:,}")
+c3.metric("Ticket promedio", f"${promedio:,.2f}")
 
 st.divider()
 
+if df_f.empty:
+  st.info("No se encontraron registros con los filtros aplicados.")
+  st.stop()
+
 # --- Gráficos ---
-if df_filtrado.empty:
-  st.warning("No hay registros que coincidan con los filtros seleccionados.")
-else:
-  col_g1, col_g2 = st.columns(2)
+g1, g2 = st.columns(2)
 
-  # Gráfico 1: Recaudación por medio de pago
-  with col_g1:
-    st.subheader("Recaudación por Medio de Pago")
-    resumen_pago = (
-        df_filtrado.groupby("tipo_pago", as_index=False)["d_imp_total"]
-        .sum()
-        .sort_values("d_imp_total", ascending=False)
-    )
-    fig_pago = px.bar(
-        resumen_pago,
-        x="tipo_pago",
-        y="d_imp_total",
-        text_auto=".2s",
-        labels={"tipo_pago": "Medio de Pago", "d_imp_total": "Importe ($)"},
-        color="tipo_pago",
-    )
-    fig_pago.update_layout(showlegend=False, xaxis_tickangle=-25)
-    st.plotly_chart(fig_pago, use_container_width=True)
-
-  # Gráfico 2: Distribución porcentual
-  with col_g2:
-    st.subheader("Participación por Medio de Pago")
-    fig_torta = px.pie(
-        resumen_pago,
-        names="tipo_pago",
-        values="d_imp_total",
-        hole=0.4,
-    )
-    st.plotly_chart(fig_torta, use_container_width=True)
-
-  # Gráfico 3: Evolución diaria
-  st.subheader("Evolución Diaria de Recaudación")
-  diario = (
-      df_filtrado.groupby(df_filtrado["fec_pago"].dt.date)["d_imp_total"]
+with g1:
+  st.subheader("Recaudación por tipo_pago")
+  por_tipo = (
+      df_f.groupby("tipo_pago", as_index=False)["d_imp_total"]
       .sum()
-      .reset_index()
+      .sort_values("d_imp_total", ascending=False)
   )
-  diario.columns = ["Fecha", "Total"]
-  fig_linea = px.line(
-      diario,
-      x="Fecha",
-      y="Total",
+  fig_tipo = px.bar(
+      por_tipo,
+      x="tipo_pago",
+      y="d_imp_total",
+      color="tipo_pago",
+      labels={"tipo_pago": "tipo_pago", "d_imp_total": "Importe ($)"},
+  )
+  fig_tipo.update_layout(showlegend=False, xaxis_tickangle=-25)
+  st.plotly_chart(fig_tipo, use_container_width=True)
+
+with g2:
+  st.subheader("Evolución diaria (fec_pago)")
+  por_fecha = (
+      df_f.groupby(df_f["fec_pago"].dt.date, as_index=False)["d_imp_total"]
+      .sum()
+      .rename(columns={"fec_pago": "fecha"})
+  )
+  fig_fecha = px.line(
+      por_fecha,
+      x="fecha",
+      y="d_imp_total",
       markers=True,
-      labels={"Fecha": "Fecha de Pago", "Total": "Importe ($)"},
+      labels={"fecha": "fec_pago", "d_imp_total": "Importe ($)"},
   )
-  st.plotly_chart(fig_linea, use_container_width=True)
+  st.plotly_chart(fig_fecha, use_container_width=True)
 
-  # --- Tabla de detalle ---
-  st.subheader("Detalle de Comprobantes")
-  df_mostrar = df_filtrado.copy()
-  df_mostrar["fec_pago"] = df_mostrar["fec_pago"].dt.strftime("%Y-%m-%d")
+# --- Tabla y exportación ---
+st.subheader("Detalle de movimientos")
+df_tabla = df_f.copy()
+df_tabla["fec_pago"] = df_tabla["fec_pago"].dt.strftime("%Y-%m-%d")
 
-  st.dataframe(
-      df_mostrar,
-      use_container_width=True,
-      hide_index=True,
-      column_config={
-          "fec_pago": "Fecha",
-          "hora": "Hora",
-          "nro_factura": "N° Factura",
-          "d_imp_total": st.column_config.NumberColumn(
-              "Importe ($)", format="$%.2f"
-          ),
-          "tipo_pago": "Medio de Pago",
-          "periodo": "Período",
-          "usuario": "Usuario",
-          "apellidos": "Apellido y Nombre",
-      },
-  )
+st.dataframe(
+    df_tabla,
+    use_container_width=True,
+    hide_index=True,
+    column_config={
+        "d_imp_total": st.column_config.NumberColumn(
+            "d_imp_total", format="$%.2f"
+        ),
+    },
+)
 
-  # Botón de descarga
-  csv = df_mostrar.to_csv(index=False).encode("utf-8-sig")
-  st.download_button(
-      label="⬇️ Descargar datos filtrados (CSV)",
-      data=csv,
-      file_name="recaudacion_filtrada.csv",
-      mime="text/csv",
-  )
+csv_bytes = df_tabla.to_csv(index=False).encode("utf-8-sig")
+st.download_button(
+    "Descargar CSV filtrado",
+    data=csv_bytes,
+    file_name="covesa_recaudacion_filtrada.csv",
+    mime="text/csv",
+)

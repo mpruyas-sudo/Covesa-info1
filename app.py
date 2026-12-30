@@ -43,7 +43,7 @@ archivo_subido = st.sidebar.file_uploader(
 )
 
 # Si no sube archivo, intenta leer el archivo local por defecto
-RUTA_DEFECTO = "Recaudacion-2026-11.xlsx"
+RUTA_DEFECTO = "Recaudacion-2026.xlsx"
 
 if archivo_subido is not None:
   df = cargar_datos(archivo_subido)
